@@ -45,7 +45,9 @@ static int fetch_read(hts_pos_t pos, csp_pileup_t *p, global_settings *gs) {
         return 2;
     if (c->qual < gs->min_mapq)
         return 2;
-    if (gs->rflag_filter && gs->rflag_filter & c->flag) 
+    if (gs->max_flag >= 0 && (int) c->flag > gs->max_flag)
+        return 2;
+    if (gs->rflag_filter && gs->rflag_filter & c->flag)
         return 2;
     if (gs->rflag_require && ! (gs->rflag_require & c->flag)) 
         return 2;

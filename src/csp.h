@@ -130,6 +130,7 @@ struct _gll_settings {
     char *refseq_file;     // File name of the refseq (usually a fasta file).
     char **chroms;      // Pointer to the array of the chromosomes to use.
     int nchrom;            // Num of chromosomes.
+    int use_all_chrom;     // 1: use all references in the BAM header (--chrom ALL_IN_BAM); 0: use gs->chroms.
     char *cell_tag;        // Tag for cell barcodes, NULL means no cell tags.
     char *umi_tag;         // Tag for UMI: UB, NULL. NULL means no UMI but read counts.
     int nthread;           // Num of threads to be used.
@@ -143,9 +144,8 @@ struct _gll_settings {
     int doublet_gl;    // 0 or 1. 1: keep doublet GT likelihood, i.e., GT=0.5 and GT=1.5. 0: not keep.
     int min_len;       // Minimum mapped length for read filtering.
     int min_mapq;      // Minimum MAPQ for read filtering.
-    /* max_flag is deprecated. use rflag_filter and rflag_require instead.
- *     int max_flag;      // Maximum FLAG for read filtering.
- *         */
+    int max_flag;      // Maximum FLAG for read filtering (Python-cellSNP style); reads with flag > max_flag
+                       // are skipped. Negative (default) disables this filter.
     int rflag_filter;   // excluding flag mask, reads with any flag mask bit set would be filtered.
     int rflag_require;  // including flag mask, reads with all flag mask bit unset would be filtered.
     int max_depth;      // max depth for one site of one file, 0 means highest possible value.

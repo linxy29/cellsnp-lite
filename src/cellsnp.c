@@ -55,6 +55,7 @@ static void gll_set_default(global_settings *gs) {
         for (gs->nchrom = 0; gs->nchrom < CSP_NCHROM; gs->nchrom++) {
             gs->chroms[gs->nchrom] = safe_strdup(chrom_tmp[gs->nchrom]);
         }
+        gs->use_all_chrom = 0;
         gs->cell_tag = safe_strdup(CSP_CELL_TAG); gs->umi_tag = safe_strdup(CSP_UMI_TAG);
         gs->nthread = CSP_NTHREAD; gs->tp = NULL; gs->tp_max_open = TP_MAX_OPEN;
         gs->mthread = CSP_NTHREAD; gs->tp_errno = 0; gs->tp_ntry = 0;
@@ -63,6 +64,7 @@ static void gll_set_default(global_settings *gs) {
 
         // Read Filtering
         gs->min_len = CSP_MIN_LEN; gs->min_mapq = CSP_MIN_MAPQ;
+        gs->max_flag = -1;
         gs->rflag_filter = -1; gs->rflag_require = CSP_INCL_FMASK;
         gs->max_depth = CSP_MAX_DEPTH; gs->max_pileup = CSP_MAX_PILEUP;
         gs->no_orphan = CSP_NO_ORPHAN;
@@ -106,7 +108,8 @@ static void print_usage(FILE *fp) {
     fprintf(fp, "  -f, --refseq FILE    Faidx indexed reference sequence file. If set, the real (genomic)\n");
     fprintf(fp, "                       ref extracted from this file would be used for Mode 2 or for the\n");
     fprintf(fp, "                       missing REFs in the input VCF for Mode 1.\n");
-    fprintf(fp, "  --chrom STR          The chromosomes to use, comma separated [1 to %d]\n", CSP_NCHROM);
+    fprintf(fp, "  --chrom STR          The chromosomes to use, comma separated. Use ALL_IN_BAM to take all\n");
+    fprintf(fp, "                       references from the BAM header (e.g. transcriptome-aligned BAMs) [1 to %d]\n", CSP_NCHROM);
     fprintf(fp, "  --cellTAG STR        Tag for cell barcodes, turn off with None [%s]\n", CSP_CELL_TAG);
     fprintf(fp, "  --UMItag STR         Tag for UMI: UB, Auto, None. For Auto mode, use UB if barcodes are inputted,\n");
     fprintf(fp, "                       otherwise use None. None mode means no UMI but read counts [%s]\n", CSP_UMI_TAG);
@@ -119,6 +122,9 @@ static void print_usage(FILE *fp) {
     fprintf(fp, "                       (when use UMI) or %s (otherwise)]\n", tmp_filter_noumi);
     fprintf(fp, "  --minLEN INT         Minimum mapped length for read filtering [%d]\n", CSP_MIN_LEN);
     fprintf(fp, "  --minMAPQ INT        Minimum MAPQ for read filtering [%d]\n", CSP_MIN_MAPQ);
+    fprintf(fp, "  --maxFLAG INT        Maximum FLAG for read filtering (Python-cellSNP style): skip reads with\n");
+    fprintf(fp, "                       flag > INT. If set and --exclFLAG is not, the default FLAG bitmask filter\n");
+    fprintf(fp, "                       is disabled. Negative means off [off]\n");
     fprintf(fp, "  --maxDEPTH INT       At a position, read maximally INT reads per input file, to avoid\n");
     fprintf(fp, "                       excessive memory usage; 0 means highest possible value [%d]\n", CSP_MAX_DEPTH);
     fprintf(fp, "  --countORPHAN        If use, do not skip anomalous read pairs.\n");
@@ -134,6 +140,46 @@ static void print_usage(FILE *fp) {
 
 static inline int cmp_barcodes(const void *x, const void *y) {
     return strcmp(*((char**) x), *((char**) y));
+}
+
+/*!@func
+@abstract    Populate gs->chroms with all reference names from a BAM/SAM/CRAM header.
+@param gs    Pointer to the global settings.
+@param fn    Path to an indexed BAM/SAM/CRAM file to read the header from.
+@return      0 on success, -1 on error.
+@note        Used to support '--chrom ALL_IN_BAM', e.g. transcriptome-aligned BAMs whose
+             references are transcripts rather than chromosomes 1-22.
+*/
+static int load_chroms_from_bam(global_settings *gs, const char *fn) {
+    htsFile *fp = NULL;
+    sam_hdr_t *hdr = NULL;
+    int i, nref;
+    if (NULL == (fp = hts_open(fn, "rb"))) {
+        fprintf(stderr, "[E::%s] could not open '%s'\n", __func__, fn);
+        return -1;
+    }
+    if (NULL == (hdr = sam_hdr_read(fp))) {
+        fprintf(stderr, "[E::%s] could not read header of '%s'\n", __func__, fn);
+        hts_close(fp); return -1;
+    }
+    nref = sam_hdr_nref(hdr);
+    if (nref <= 0) {
+        fprintf(stderr, "[E::%s] no reference sequences in header of '%s'\n", __func__, fn);
+        sam_hdr_destroy(hdr); hts_close(fp); return -1;
+    }
+    if (gs->chroms) { str_arr_destroy(gs->chroms, gs->nchrom); gs->chroms = NULL; gs->nchrom = 0; }
+    if (NULL == (gs->chroms = (char**) calloc(nref, sizeof(char*)))) {
+        fprintf(stderr, "[E::%s] failed to allocate space for chroms.\n", __func__);
+        sam_hdr_destroy(hdr); hts_close(fp); return -1;
+    }
+    for (i = 0; i < nref; i++) {
+        const char *name = sam_hdr_tid2name(hdr, i);
+        gs->chroms[i] = safe_strdup(name);
+    }
+    gs->nchrom = nref;
+    fprintf(stderr, "[I::%s] --chrom ALL_IN_BAM: using %d references from '%s'.\n", __func__, nref, fn);
+    sam_hdr_destroy(hdr); hts_close(fp);
+    return 0;
 }
 
 /*!@func
@@ -236,7 +282,15 @@ static int check_args(global_settings *gs) {
        2. Sometimes, snp_list_file and chroms are both not NULL as the chroms has been set to default value when
           global_settings structure was just created. In this case, free chroms and save snp_list_file.
      */
-    if (NULL == gs->snp_list_file || 0 == strcmp(gs->snp_list_file, "None") || 0 == strcmp(gs->snp_list_file, "none")) { 
+    if (NULL == gs->snp_list_file || 0 == strcmp(gs->snp_list_file, "None") || 0 == strcmp(gs->snp_list_file, "none")) {
+        if (gs->use_all_chrom) {
+            if (gs->nin <= 0 || NULL == gs->in_fns) {
+                fprintf(stderr, "[E::%s] --chrom ALL_IN_BAM needs an input BAM/SAM/CRAM file.\n", __func__);
+                return -2;
+            }
+            if (load_chroms_from_bam(gs, gs->in_fns[0]) < 0)
+                return -2;
+        }
         if (NULL == gs->chroms) {
             fprintf(stderr, "[E::%s] should specify -R/--regionsVCF or --chrom option.\n", __func__);
             return -1;
@@ -260,8 +314,15 @@ static int check_args(global_settings *gs) {
         }
     }
 
-    if (gs->rflag_filter < 0) 
-        gs->rflag_filter = use_umi(gs) ? CSP_EXCL_FMASK_UMI : CSP_EXCL_FMASK_NOUMI;
+    if (gs->rflag_filter < 0) {
+        if (gs->max_flag >= 0)
+            /* --maxFLAG given and --exclFLAG not: emulate Python cellSNP, whose only flag-based
+               filter is "skip reads with flag > maxFLAG". Disable the default bitmask exclusion so
+               duplicates/secondary/qcfail reads are not additionally dropped. */
+            gs->rflag_filter = 0;
+        else
+            gs->rflag_filter = use_umi(gs) ? CSP_EXCL_FMASK_UMI : CSP_EXCL_FMASK_NOUMI;
+    }
 
     // increase number of max open files
     if (gs->nin > 1) {
@@ -394,9 +455,9 @@ int main(int argc, char **argv) {
         {"minMAPQ", required_argument, NULL, 9},
         {"minMapq", required_argument, NULL, 9},
         {"minmapq", required_argument, NULL, 9},
-        //{"maxFLAG", required_argument, NULL, 10},
-        //{"maxFlag", required_argument, NULL, 10},
-        //{"maxflag", required_argument, NULL, 10},
+        {"maxFLAG", required_argument, NULL, 10},
+        {"maxFlag", required_argument, NULL, 10},
+        {"maxflag", required_argument, NULL, 10},
         {"genotype", no_argument, NULL, 11},
         {"gzip", no_argument, NULL, 12},
         {"printSkipSNPs", no_argument, NULL, 13},
@@ -454,8 +515,16 @@ int main(int argc, char **argv) {
             case 'f':
                     if (gs.refseq_file) free(gs.refseq_file);
                     gs.refseq_file = strdup(optarg); break;
-            case 1:  
+            case 1:
                     if (gs.chroms) { str_arr_destroy(gs.chroms, gs.nchrom); gs.nchrom = 0; }
+                    gs.chroms = NULL;
+                    if (0 == strcmp(optarg, "ALL_IN_BAM") || 0 == strcmp(optarg, "ALL")) {
+                        /* Defer: populate all references from the BAM header in check_args(),
+                           where the input file(s) are known. Useful for transcriptome-aligned
+                           BAMs with thousands of reference sequences. */
+                        gs.use_all_chrom = 1; break;
+                    }
+                    gs.use_all_chrom = 0;
                     if (NULL == (gs.chroms = hts_readlist(optarg, 0, &gs.nchrom))) {
                         fprintf(stderr, "[E::%s] could not read chrom-list '%s'\n", __func__, optarg);
                         goto clean;
@@ -471,7 +540,7 @@ int main(int argc, char **argv) {
             case 6: gs.doublet_gl = 1; break;
             case 8: gs.min_len = atoi(optarg); break;
             case 9: gs.min_mapq = atoi(optarg); break;
-            //case 10: gs.max_flag = atoi(optarg); break;
+            case 10: gs.max_flag = atoi(optarg); break;
             case 11: gs.is_genotype = 1; break;
             case 12: gs.is_out_zip = 1; break;
             case 13: print_skip_snp = 1; break;

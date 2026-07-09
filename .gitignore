@@ -112,3 +112,14 @@ venv.bak/
 # autotools
 autom4te.cache
 
+
+# autotools / C build artifacts
+/Makefile
+/config.status
+/conf.h
+/stamp-h1
+/cellsnp-lite
+src/.deps/
+src/.dirstamp
+src/*.o
+/config.h.in

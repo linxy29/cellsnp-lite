@@ -58,9 +58,11 @@ static int mp_func(void *data, bam1_t *b) {
         c = &(b->core);
         if (c->tid < 0 || c->flag & BAM_FUNMAP) 
             continue;
-        if (c->qual < gs->min_mapq) 
+        if (c->qual < gs->min_mapq)
             continue;
-        if (gs->rflag_filter && gs->rflag_filter & c->flag ) 
+        if (gs->max_flag >= 0 && (int) c->flag > gs->max_flag)
+            continue;
+        if (gs->rflag_filter && gs->rflag_filter & c->flag )
             continue;
         if (gs->rflag_require && ! (gs->rflag_require & c->flag)) 
             continue;
