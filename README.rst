@@ -51,22 +51,39 @@ for specifics.
 How to use the transcriptome + loose-filtering version
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Build from this fork**, linking against an existing htslib (e.g. from a conda
-env). Use the *shared* library so linking is clean:
+**Build from this fork.** The only real dependency is htslib. The easiest way to
+get it — plus a C compiler — is a conda environment; then the htslib "prefix" is
+simply that environment's ``$CONDA_PREFIX`` (it contains ``include/htslib/`` and
+``lib/libhts.so``), so you never have to hunt for paths.
 
 .. code-block:: bash
 
-  git clone -b transcriptome-loose-filtering https://github.com/linxy29/cellsnp-lite.git
+  # 1. an environment that provides htslib (+ a C compiler and make)
+  conda create -n cellsnp-build -c bioconda -c conda-forge htslib c-compiler make -y
+  conda activate cellsnp-build
+
+  # 2. build — HTS is just the active env; use the shared lib so linking is clean
+  git clone https://github.com/linxy29/cellsnp-lite.git
   cd cellsnp-lite
-
-  HTS=/path/to/prefix        # contains include/htslib/ and lib/libhts.so
   ./configure --with-htslib=system \
-      CPPFLAGS="-I$HTS/include" LDFLAGS="-L$HTS/lib -Wl,-rpath,$HTS/lib"
-  make -j4                   # produces ./cellsnp-lite
+      CPPFLAGS="-I$CONDA_PREFIX/include" \
+      LDFLAGS="-L$CONDA_PREFIX/lib -Wl,-rpath,$CONDA_PREFIX/lib"
+  make -j4
 
-If ``make`` tries to re-run automake, run
-``touch aclocal.m4 configure Makefile.in conf.h.in conf.h config.status Makefile``
-first, then ``make`` again.
+  # 3. (optional) put it on your PATH
+  cp cellsnp-lite "$CONDA_PREFIX/bin/"
+
+The build bakes an rpath to that env's htslib, so ``cellsnp-lite`` runs directly
+whenever the environment is active — no ``LD_LIBRARY_PATH`` needed. If you already
+have an environment with htslib (e.g. the one you run *cellSNP* or *samtools*
+from), just ``conda activate`` it and skip step 1.
+
+If ``make`` complains that it is trying to re-run automake (e.g. ``aclocal-1.13``
+missing), run this once and then ``make`` again:
+
+.. code-block:: bash
+
+  touch aclocal.m4 configure Makefile.in conf.h.in conf.h config.status Makefile
 
 **Run** on a transcriptome-aligned, coordinate-sorted, indexed BAM (index it with
 ``samtools index`` first). This is the whole-transcriptome, loose-filtering
